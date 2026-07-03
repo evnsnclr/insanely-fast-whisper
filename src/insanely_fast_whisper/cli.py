@@ -108,6 +108,23 @@ parser.add_argument(
     help="Defines the maximum number of speakers that the system should consider in diarization. Must be at least 1. Cannot be used together with --num-speakers. Must be greater than or equal to --min-speakers if both are specified. (default: None)",
 )
 
+
+def resolve_attention(flash, timestamp):
+    """Pick an attention implementation, avoiding known-broken combinations.
+
+    Word-level timestamps need the cross-attention scores for alignment,
+    which Flash Attention 2 does not return (see #40 and #231).
+    """
+    if flash and timestamp == "word":
+        return "sdpa", (
+            "Flash Attention 2 cannot return the attention scores required for "
+            "word-level timestamps. Falling back to SDPA attention for this run."
+        )
+    if flash:
+        return "flash_attention_2", None
+    return "sdpa", None
+
+
 def main():
     args = parser.parse_args()
 
@@ -127,12 +144,16 @@ def main():
         if args.min_speakers > args.max_speakers:
             parser.error("--min-speakers cannot be greater than --max-speakers.")
 
+    attn_implementation, attn_warning = resolve_attention(args.flash, args.timestamp)
+    if attn_warning:
+        print(f"⚠️ {attn_warning}")
+
     pipe = pipeline(
         "automatic-speech-recognition",
         model=args.model_name,
         torch_dtype=torch.float16,
         device="mps" if args.device_id == "mps" else f"cuda:{args.device_id}",
-        model_kwargs={"attn_implementation": "flash_attention_2"} if args.flash else {"attn_implementation": "sdpa"},
+        model_kwargs={"attn_implementation": attn_implementation},
     )
 
     if args.device_id == "mps":
